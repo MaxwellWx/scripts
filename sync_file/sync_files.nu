@@ -118,6 +118,7 @@ try {
     "--retries"
     "3"
     "--exclude=#recycle/**"
+    "--exclude=Simulation_Data/**"
     $"($NAS_home_path)/"
     $"($webdav_remote):NAS_HOME"
   ]
@@ -129,5 +130,42 @@ try {
 }
 
 log "SUCCESS: NAS Home to WebDAV"
+
+# 6. Cluster -> NAS Home
+check-mount $NAS_home_path
+
+let simulation_root = ($NAS_home_path | path join "Simulation_Data")
+let cluster_sources = [
+  [category, source];
+  ["hf", "hfcluster:usr/"]
+  ["ty", "tycluster:usr/"]
+  ["wz", "wzcluster:usr/"]
+]
+
+let cluster_rsync_args = [
+  "-rlt"
+  "--mkpath"
+  "--omit-dir-times"
+  "--omit-link-times"
+  "--info=progress2"
+  "--human-readable"
+  "--timeout=300"
+  "-e"
+  "ssh -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=3"
+]
+
+for cluster in $cluster_sources {
+  let dest = ($simulation_root | path join $cluster.category)
+  log $"Starting sync: ($cluster.category) -> ($dest)/"
+
+  try {
+    ^rsync ...$cluster_rsync_args -- $cluster.source $"($dest)/"
+  } catch {|err|
+    log $"ERROR: Cluster ($cluster.category) to NAS Home failed: ($err.msg)"
+    exit 1
+  }
+
+  log $"SUCCESS: Cluster ($cluster.category) to NAS Home"
+}
 
 log "=== All sync operations completed successfully ==="
