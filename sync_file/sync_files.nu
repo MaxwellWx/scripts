@@ -74,8 +74,8 @@ def run-rsync [
 ] {
 
   # rsync args
-  let info = if $progress { "--info=stats1,progress2" } else { "--info=stats1" }
-  mut args = ["-a" $info "--human-readable"]
+  let info = if $progress { "--info=stats2,progress2" } else { "--info=stats2" }
+  mut args = ["-a" "--no-perms" $info "--human-readable"]
   if $delete { $args = ($args | append "--delete") }
   $args = ($args | append $"--exclude-from=($rule_file)")
   $args = ($args | append "--no-links")
@@ -149,6 +149,7 @@ check-path $NAS_group_path "NAS Group directory"
 
 let rclone_args = [
   "copy"
+  "--no-update-modtime"
   "--log-level=INFO"
   "--transfers"
   ($env.RCLONE_TRANSFERS? | default "32" | into string)
@@ -161,8 +162,8 @@ let rclone_args = [
   "3"
   "--exclude=#recycle/**"
   "--exclude=Simulation_Data/**"
-  $"($NAS_home_path)/"
-  $"($webdav_remote):NAS_HOME"
+  $":hasher,remote='($NAS_home_path)',hashes=sha1:"
+  $":hasher,remote='($webdav_remote):',hashes=sha1,auto_size=1P:NAS_HOME"
 ]
 
 let downstream = [
