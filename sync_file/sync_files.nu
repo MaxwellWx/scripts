@@ -45,6 +45,18 @@ def check-mount [mount_path: string] {
   }
 }
 
+def run-sync [description: string program: string args: list<string>] {
+  log $"Starting sync: ($description)..."
+  try {
+    run-external $program ...$args
+    log $"SUCCESS: ($description)"
+    true
+  } catch {|err|
+    log $"ERROR: ($description) failed: ($err.msg)"
+    false
+  }
+}
+
 # sync function
 def run-rsync [
   src: string
@@ -53,35 +65,23 @@ def run-rsync [
   description: string
   --delete # whether use delete arg
 ] {
-  log $"Starting sync: ($description)..."
 
   # rsync args
-  mut args = [-arv]
+  mut args = ["-a" "--info=stats1" "--human-readable"]
   if $delete { $args = ($args | append "--delete") }
   $args = ($args | append $"--exclude-from=($rule_file)")
   $args = ($args | append "--no-links")
   $args = ($args | append $"($src)/")
   $args = ($args | append $"($dest)/")
 
-  # run
-  try {
-    ^rsync ...$args
-  } catch {|err|
-    log $"ERROR: ($description) failed: ($err.msg)"
-    exit 1
-  }
-
-  log $"SUCCESS: ($description)"
+  run-sync $description rsync $args
 }
 
 # main function
 mkdir ($log_file | path dirname)
 log "=== Starting file synchronization process ==="
 
-# 1. check whether path exists 
-check-mount $NAS_home_path
-check-mount "/mnt/z"
-check-mount $terminal_path_win
+# 0. check whether path exists
 
 check-path $NAS_group_path "NAS Group directory"
 check-path $terminal_path_linux "Linux source directory"
@@ -90,82 +90,77 @@ check-path ($config_base | path join $rule_win2nas) "rule file for Windows to NA
 check-path ($config_base | path join $rule_wsl2nas) "rule file for WSL to NAS"
 check-path ($config_base | path join $rule_nas_home2nas_group) "rule file for NAS home to NAS group"
 
-# 2. Windows -> NAS Home
-
-run-rsync $terminal_path_win $NAS_home_path ($config_base | path join $rule_win2nas) "Windows to NAS Home"
-
-# 3. Linux -> NAS Home
-run-rsync $terminal_path_linux $NAS_home_path ($config_base | path join $rule_wsl2nas) "Linux to NAS Home"
-
-# 4. NAS Home -> NAS Group
-
-check-mount $NAS_home_path
-check-mount "/mnt/z"
-check-path $NAS_group_path "NAS Group directory"
-
-run-rsync $NAS_home_path $NAS_group_path ($config_base | path join $rule_nas_home2nas_group) "NAS Home to NAS Group" --delete
-
-# 5. NAS Home -> WebDAV
-log $"Starting sync from ($NAS_home_path) to ustcpan"
-
-try {
-  let rclone_args = [
-    "copy"
-    "-v"
-    "--progress"
-    "--transfers"
-    "4"
-    "--retries"
-    "3"
-    "--exclude=#recycle/**"
-    "--exclude=Simulation_Data/**"
-    $"($NAS_home_path)/"
-    $"($webdav_remote):NAS_HOME"
-  ]
-
-  ^rclone ...$rclone_args
-} catch {|err|
-  log $"ERROR: NAS Home to WebDAV failed: ($err.msg)"
-  exit 1
-}
-
-log "SUCCESS: NAS Home to WebDAV"
-
-# 6. Cluster -> NAS Home
+# 1. Cluster -> NAS Home
 check-mount $NAS_home_path
 
 let simulation_root = ($NAS_home_path | path join "Simulation_Data")
 let cluster_sources = [
-  [category, source];
-  ["hf", "hfcluster:usr/"]
-  ["ty", "tycluster:usr/"]
-  ["wz", "wzcluster:usr/"]
+  [category source];
+  ["hf" "hfcluster:usr/"]
+  ["ty" "tycluster:usr/"]
+  ["wz" "wzcluster:usr/"]
 ]
 
 let cluster_rsync_args = [
   "-rlt"
+  "--whole-file"
   "--mkpath"
   "--omit-dir-times"
   "--omit-link-times"
-  "--info=progress2"
-  "--human-readable"
   "--timeout=300"
   "-e"
   "ssh -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=3"
 ]
 
-for cluster in $cluster_sources {
-  let dest = ($simulation_root | path join $cluster.category)
-  log $"Starting sync: ($cluster.category) -> ($dest)/"
-
-  try {
-    ^rsync ...$cluster_rsync_args -- $cluster.source $"($dest)/"
-  } catch {|err|
-    log $"ERROR: Cluster ($cluster.category) to NAS Home failed: ($err.msg)"
-    exit 1
+let cluster_results = (
+  $cluster_sources | par-each --threads 3 {|cluster|
+    let dest = ($simulation_root | path join $cluster.category)
+    let args = ($cluster_rsync_args | append ["--" $cluster.source $"($dest)/"])
+    run-sync $"Cluster ($cluster.category) to NAS Home" rsync $args
   }
+)
+if not ($cluster_results | all {|ok| $ok }) { exit 1 }
 
-  log $"SUCCESS: Cluster ($cluster.category) to NAS Home"
-}
+# 2. Windows -> NAS Home
+
+check-mount $NAS_home_path
+check-mount $terminal_path_win
+
+if not (run-rsync $terminal_path_win $NAS_home_path ($config_base | path join $rule_win2nas) "Windows to NAS Home") { exit 1 }
+
+# 3. Linux -> NAS Home
+if not (
+  run-rsync $terminal_path_linux $NAS_home_path ($config_base | path join $rule_wsl2nas) "Linux to NAS Home"
+) { exit 1 }
+
+# 4. NAS Home -> NAS Group & WebDAV
+
+check-mount $NAS_home_path
+check-mount "/mnt/z"
+check-path $NAS_group_path "NAS Group directory"
+
+let rclone_args = [
+  "copy"
+  "--transfers"
+  ($env.RCLONE_TRANSFERS? | default "32" | into string)
+  "--checkers"
+  ($env.RCLONE_CHECKERS? | default "64" | into string)
+  "--stats=10s"
+  "--stats-one-line"
+  "--stats-log-level=NOTICE"
+  "--retries"
+  "3"
+  "--exclude=#recycle/**"
+  "--exclude=Simulation_Data/**"
+  $"($NAS_home_path)/"
+  $"($webdav_remote):NAS_HOME"
+]
+
+let downstream = [
+  {|| run-rsync $NAS_home_path $NAS_group_path ($config_base | path join $rule_nas_home2nas_group) "NAS Home to NAS Group" --delete }
+  {|| run-sync "NAS Home to WebDAV" rclone $rclone_args }
+]
+let results = ($downstream | par-each --threads 2 {|task| do $task })
+if not ($results | all {|ok| $ok }) { exit 1 }
 
 log "=== All sync operations completed successfully ==="
