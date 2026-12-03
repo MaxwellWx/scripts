@@ -46,9 +46,15 @@ def check-mount [mount_path: string] {
 }
 
 def run-sync [description: string program: string args: list<string>] {
+  let command_args = if $program == "rsync" {
+    [$"--out-format=[($description)] %i %n%L"] ++ $args
+  } else {
+    $args
+  }
+
   log $"Starting sync: ($description)..."
   try {
-    run-external $program ...$args
+    run-external $program ...$command_args
     log $"SUCCESS: ($description)"
     true
   } catch {|err|
@@ -64,10 +70,12 @@ def run-rsync [
   rule_file: string
   description: string
   --delete # whether use delete arg
+  --progress # show overall transfer progress
 ] {
 
   # rsync args
-  mut args = ["-a" "--info=stats1" "--human-readable"]
+  let info = if $progress { "--info=stats1,progress2" } else { "--info=stats1" }
+  mut args = ["-a" $info "--human-readable"]
   if $delete { $args = ($args | append "--delete") }
   $args = ($args | append $"--exclude-from=($rule_file)")
   $args = ($args | append "--no-links")
@@ -126,11 +134,11 @@ if not ($cluster_results | all {|ok| $ok }) { exit 1 }
 check-mount $NAS_home_path
 check-mount $terminal_path_win
 
-if not (run-rsync $terminal_path_win $NAS_home_path ($config_base | path join $rule_win2nas) "Windows to NAS Home") { exit 1 }
+if not (run-rsync $terminal_path_win $NAS_home_path ($config_base | path join $rule_win2nas) "Windows to NAS Home" --progress) { exit 1 }
 
 # 3. Linux -> NAS Home
 if not (
-  run-rsync $terminal_path_linux $NAS_home_path ($config_base | path join $rule_wsl2nas) "Linux to NAS Home"
+  run-rsync $terminal_path_linux $NAS_home_path ($config_base | path join $rule_wsl2nas) "Linux to NAS Home" --progress
 ) { exit 1 }
 
 # 4. NAS Home -> NAS Group & WebDAV
@@ -141,6 +149,7 @@ check-path $NAS_group_path "NAS Group directory"
 
 let rclone_args = [
   "copy"
+  "--log-level=INFO"
   "--transfers"
   ($env.RCLONE_TRANSFERS? | default "32" | into string)
   "--checkers"
