@@ -12,5 +12,5 @@ def main [program: string --mpi: string = ""] {
   let pending = $"($image).building-(random uuid).sif"
   ^apptainer build --fakeroot $pending $"($image).def" o+e>| tee { save --raw --append $log_file }
   ^apptainer inspect $pending
-  mv -f $pending $image o+e>| tee { save --raw --append $log_file }
+  ^mv -f $pending $image o+e>| tee { save --raw --append $log_file }
 }
