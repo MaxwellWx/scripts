@@ -1,6 +1,10 @@
 #!/usr/bin/env nu
 
-def main [program: string --mpi: string = ""] {
+def main [
+  program: string
+  --mpi: string = ""
+  --build-arg: string = ""
+] {
   let image = if $mpi == "" { $program } else { $"($program)_($mpi)" }
   cd ($env.HOME | path join Code_Program $program)
 
@@ -22,7 +26,16 @@ def main [program: string --mpi: string = ""] {
   }
 
   let pending = $"($image).building-(random uuid).sif"
-  ^apptainer build --fakeroot $pending $"($image).def" o+e>| tee { save --raw --append $log_file }
-  ^apptainer inspect $pending
-  ^mv -f $pending $image o+e>| tee { save --raw --append $log_file }
+
+  let build_args = if $build_arg == "" {
+    []
+  } else {
+    [--build-arg $build_arg]
+  }
+
+  ^apptainer build --fakeroot ...$build_args $pending $"($image).def" o+e>| tee { save --raw --append $log_file }
+
+  ^apptainer inspect $pending o+e>| tee { save --raw --append $log_file }
+
+  mv -f $pending $image
 }

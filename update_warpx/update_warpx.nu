@@ -2,7 +2,7 @@
 
 # Main entry point for the automation script
 # Accepts optional targets to specify which dimension to update.
-def main [...targets: string] {
+def main [--test (-t) ...targets: string] {
   alias bd_appt_images = nu ~/scripts/build_apptainer_image/bd_appt_images.nu
   alias tsf_appt_images = nu ~/scripts/build_apptainer_image/tsf_appt_images.nu
 
@@ -51,11 +51,17 @@ def main [...targets: string] {
 
     print $"Building apptainer images for ($config.name)..."
 
-    bd_appt_images $config.name
+    let test_mode = if $test { "ON" } else { "OFF" }
 
-    if $env.LAST_EXIT_CODE != 0 {
-      print $"(ansi red)Build failed for ($config.name). Skipping transfers.(ansi reset)"
-      continue
+    print $"WarpX regression tests: ($test_mode)"
+
+    try {
+      bd_appt_images $config.name --build-arg $"WARPX_TEST=($test_mode)"
+    } catch {|err|
+      print -e $"(ansi red)Build or regression tests failed for ($config.name).(ansi reset)"
+      print -e $"(ansi red)($err.msg)(ansi reset)"
+      print -e $"(ansi yellow)Previous image preserved. Skipping transfers.(ansi reset)"
+      exit 1
     }
 
     print $"(ansi green)Build completed successfully.(ansi reset)"
