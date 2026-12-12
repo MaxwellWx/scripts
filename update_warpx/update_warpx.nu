@@ -2,9 +2,6 @@
 
 # Main entry point for the automation script
 # Accepts optional targets to specify which dimension to update.
-# e.g., `./updatewarpx.nu` (updates all)
-# e.g., `./updatewarpx.nu 1` (updates 1d only)
-# e.g., `./updatewarpx.nu 2 3 rz` (updates 2d, 3d, and rz)
 def main [...targets: string] {
   alias bd_appt_images = nu ~/scripts/build_apptainer_image/bd_appt_images.nu
   alias tsf_appt_images = nu ~/scripts/build_apptainer_image/tsf_appt_images.nu
@@ -23,12 +20,6 @@ def main [...targets: string] {
 
   # Filter the configurations based on the mapped target names
   let warpx_configs = $all_configs | where {|c| $c.name in $mapped_targets }
-
-  # Exit early if arguments are invalid
-  if ($warpx_configs | is-empty) {
-    print $"(ansi red)Error: No valid targets specified. Valid options are: 1, 2, 3, rz.(ansi reset)"
-    return
-  }
 
   # Record starting directory to reset path on each iteration
   let root_dir = $env.PWD
