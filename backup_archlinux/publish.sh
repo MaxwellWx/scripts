@@ -16,6 +16,3 @@ exec 9>"$LOCK_FILE"
 flock -n 9 || die "Another backup or publication is running"
 
 publish_snapshot "$1"
-
-echo "Publication completed."
-echo "Git commit and push are still required."

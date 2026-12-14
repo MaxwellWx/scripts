@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shared helpers. Source this file from backup.sh or restore.sh.
+# Helpers shared by the backup, publication, restore and sync scripts.
 # Shell options, traps, and workflow execution belong to the entry scripts.
 
 die() {
@@ -30,6 +30,13 @@ as_target() {
     https_proxy="$PROXY_URL" \
     all_proxy="$SOCKS_URL" \
     "$@"
+}
+
+# Hide only Stow's routine preview notice. pipefail preserves conflict failures.
+check_stow() {
+  echo "Checking Stow conflicts..." >&2
+  "$@" --simulate --restow "${STOW_PACKAGES[@]}" 2>&1 |
+    sed '/^WARNING: in simulation mode so not modifying filesystem\.$/d' >&2
 }
 
 # Print an empty string when WSL interop is unavailable.
@@ -104,7 +111,8 @@ publish_snapshot() (
     "$work_dir/SHA256SUMS" \
     "$PUBLISHED_DIR/SHA256SUMS"
 
-  printf 'Publication prepared: %s\n' "$PUBLISHED_DIR/latest.tar.gz"
+  printf 'Publication prepared locally: %s\n' "$PUBLISHED_DIR/latest.tar.gz"
+  echo "Git commit and push are still required to publish remotely."
 )
 
 configure_pacman_downloads() (

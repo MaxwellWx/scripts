@@ -28,6 +28,7 @@ Usage:
   backup.sh --local-only
 
 By default, create a local snapshot and prepare its publication.
+--local-only skips publication. Both modes copy Windows configs into dot_files.
 Git commit and push are not performed automatically.
 EOF
   exit 0
@@ -42,7 +43,8 @@ esac
 
 BACKUP_ROOT="$BACKUP_STORAGE_ROOT"
 
-require_commands pacman tar gpg getent cut mktemp flock sha256sum
+require_commands pacman tar gpg getent cut mktemp flock sha256sum git rsync
+[[ -e "$DOTFILES_DIR/.git" ]] || die "Not a Git repository: $DOTFILES_DIR"
 
 mkdir -p -- "$BACKUP_ROOT"
 
@@ -61,10 +63,10 @@ mkdir -p -- "$PKG_LIST_DIR" "$DATA_DIR"
 
 echo "=== Arch Linux WSL Backup Pipeline ==="
 
-echo "[1/7] Backup explicitly installed official packages..."
+echo "[1/8] List explicitly installed official packages..."
 pacman -Qqen >"$PKG_LIST_DIR/pkglist-pacman.txt"
 
-echo "[2/7] Backup explicitly installed foreign packages..."
+echo "[2/8] List explicitly installed foreign packages..."
 
 # Query all explicit packages first, so an empty foreign set is valid
 # without suppressing failures from the package database query.
@@ -84,8 +86,9 @@ while IFS= read -r pkg; do
 
   printf '%s\n' "$pkg" >>"$PKG_LIST_DIR/pkglist-aur.txt"
 done <"$WORK_DIR/explicit-packages.txt"
+rm -- "$WORK_DIR/explicit-packages.txt"
 
-echo "[3/7] Archive sensitive credentials (.ssh, .gnupg)..."
+echo "[3/8] Archive sensitive credentials (.ssh, .gnupg)..."
 SENSITIVE_DIRS=()
 [ -d "$HOME/.ssh" ] && SENSITIVE_DIRS+=(".ssh")
 [ -d "$HOME/.gnupg" ] && SENSITIVE_DIRS+=(".gnupg")
@@ -107,7 +110,35 @@ else
   echo "  -> No credentials found to archive."
 fi
 
-echo "[4/7] Archive system configuration files..."
+echo "[4/8] Archive Codex configuration..."
+
+CODEX_ITEMS=()
+
+for item in "${CODEX_CONFIG_ITEMS[@]}"; do
+  if [[ -e "$CODEX_CONFIG_DIR/$item" ]]; then
+    CODEX_ITEMS+=("$item")
+  fi
+done
+
+if ((${#CODEX_ITEMS[@]} > 0)); then
+  tar \
+    --exclude='skills/.system' \
+    --exclude='*/__pycache__' \
+    --exclude='*.pyc' \
+    -czf - \
+    -C "$CODEX_CONFIG_DIR" -- "${CODEX_ITEMS[@]}" |
+    gpg \
+      --pinentry-mode loopback \
+      --symmetric \
+      --cipher-algo AES256 \
+      --output "$DATA_DIR/codex_config.tar.gz.gpg"
+
+  echo "  -> Codex configuration encrypted and archived."
+else
+  echo "  -> No Codex configuration found. Skipping."
+fi
+
+echo "[5/8] Archive system configuration files..."
 
 ARCHIVE_SYSTEM_CONFIGS=("${SYSTEM_CONFIGS[@]}")
 
@@ -132,9 +163,9 @@ tar -czf "$DATA_DIR/sys_config.tar.gz" \
 
 tar -tzf "$DATA_DIR/sys_config.tar.gz" >/dev/null
 
-echo "  -> System configs archived to $DATA_DIR/sys_config.tar.gz"
+echo "  -> System configuration archived."
 
-echo "[5/7] Archive default shell configuration..."
+echo "[6/8] Record default shell..."
 DEFAULT_SHELL=$(getent passwd "$(id -un)" | cut -d: -f7)
 
 [[ "$DEFAULT_SHELL" == /* && -x "$DEFAULT_SHELL" ]] ||
@@ -142,11 +173,9 @@ DEFAULT_SHELL=$(getent passwd "$(id -un)" | cut -d: -f7)
 
 printf '%s\n' "$DEFAULT_SHELL" >"$DATA_DIR/default_shell.txt"
 
-echo "  -> Default shell ($(cat "$DATA_DIR/default_shell.txt")) recorded."
+echo "  -> Default shell: $DEFAULT_SHELL"
 
-echo "[6/7] Sync and backup Windows WezTerm configuration..."
-
-require_commands rsync
+echo "[7/8] Copy Windows WezTerm and Nushell configs into dot_files and the snapshot..."
 
 WIN_HOME=$(resolve_windows_home)
 
@@ -181,8 +210,6 @@ if [[ -n "$WIN_HOME" ]]; then
 else
   warn "Windows profile unavailable; skipping WezTerm"
 fi
-
-echo "Backing up Windows Nushell configuration..."
 
 printf 'skipped\n' >"$DATA_DIR/windows-nushell-status.txt"
 
@@ -219,7 +246,7 @@ if [[ -n "$WIN_HOME" ]]; then
     tar -tzf "$DATA_DIR/windows-nushell.tar.gz" >/dev/null
 
     printf 'included\n' >"$DATA_DIR/windows-nushell-status.txt"
-    echo "Windows Nushell configuration synchronized and archived."
+    echo "  -> Windows Nushell synchronized and archived."
   else
     warn "Windows Nushell configuration not found: $NUSHELL_WIN_DIR"
   fi
@@ -227,35 +254,30 @@ else
   warn "Windows profile unavailable; Nushell backup skipped"
 fi
 
-echo "[7/7] Check git status of core directories..."
+echo "[8/8] Check local Git status (no fetch)..."
 for dir in "${CHECK_DIRS[@]}"; do
-  if [ -d "$dir/.git" ]; then
-    cd "$dir" || exit
-    if [[ -n $(git status -s) ]]; then
-      echo "  [Warning] Uncommitted changes detected in $dir."
-      echo "  >>> PLEASE COMMIT AND PUSH THESE CHANGES TO PREVENT DATA LOSS <<<"
-      git status -s | sed 's/^/    /'
+  [[ -e "$dir/.git" ]] || continue
+
+  changes=$(git -C "$dir" status --short)
+  if [[ -n "$changes" ]]; then
+    warn "Uncommitted changes in $dir. Commit and push changes needed for recovery."
+    printf '%s\n' "$changes"
+  fi
+
+  if upstream=$(git -C "$dir" rev-parse --abbrev-ref '@{upstream}' 2>/dev/null); then
+    ahead=$(git -C "$dir" rev-list --count "$upstream..HEAD")
+    if ((ahead > 0)); then
+      warn "$dir is $ahead commit(s) ahead of $upstream. Push before restoring elsewhere."
     fi
-  elif [ -d "$dir" ]; then
-    echo "  [Notice] $dir is not a git repository. It will not be synced."
+  else
+    warn "No upstream for $dir. Check that the current commit is available remotely."
   fi
 done
-
-require_commands git
-
-git -C "$DOTFILES_DIR" rev-parse \
-  --is-inside-work-tree >/dev/null ||
-  die "dot_files is not a Git repository"
-
-if [[ -n "$(git -C "$DOTFILES_DIR" status --porcelain)" ]]; then
-  git -C "$DOTFILES_DIR" status --short
-  warn "dot_files has uncommitted changes; continuing backup. Windows configurations are archived separately. Commit and push other dotfiles changes to make them recoverable."
-fi
 
 git -C "$DOTFILES_DIR" rev-parse HEAD \
   >"$DATA_DIR/dotfiles-commit.txt"
 
-echo "Publishing backup..."
+echo "Finalizing local snapshot..."
 
 # Publish a complete generation as a separate directory.
 SNAPSHOT_ID="$(date -u +%Y%m%dT%H%M%SZ)-${WORK_DIR##*.pending.}"
@@ -289,6 +311,10 @@ mkdir -p -- "$BACKUP_ROOT/snapshots"
     sha256sum data/wezterm.tar.gz >>SHA256SUMS
   fi
 
+  if [[ -f data/codex_config.tar.gz.gpg ]]; then
+    sha256sum data/codex_config.tar.gz.gpg >>SHA256SUMS
+  fi
+
   sha256sum --check SHA256SUMS
 )
 
@@ -296,25 +322,20 @@ touch "$WORK_DIR/COMPLETE"
 mv -T -- "$WORK_DIR" "$SNAPSHOT_DIR"
 trap - EXIT
 
-echo "=== Local Backup Completed ==="
+echo "=== Local snapshot saved ==="
 printf 'Snapshot: %s\n' "$SNAPSHOT_DIR"
 
 if ((AUTO_PUBLISH)); then
-  echo "Preparing publication..."
-
   # Use a separate Bash process so errexit remains effective
   # inside the publication function, even though its result is checked here.
   # The parent keeps the operation lock throughout publication.
-  if bash -Eeuo pipefail -c '
+  if ! bash -Eeuo pipefail -c '
     SCRIPT_DIR=$1
     source "$SCRIPT_DIR/common.sh"
     source "$SCRIPT_DIR/config.sh"
 
     publish_snapshot "$2"
   ' backlinux-publish "$SCRIPT_DIR" "$SNAPSHOT_DIR"; then
-    echo "=== Backup and Publication Completed ==="
-    echo "Git commit and push are still required."
-  else
     warn "Local backup succeeded, but publication failed"
     printf 'Snapshot retained: %s\n' "$SNAPSHOT_DIR" >&2
     printf 'Retry with: bash %q %q\n' \

@@ -12,15 +12,17 @@ trap 'printf "Error: failed at line %s\n" "$LINENO" >&2' ERR
 usage() {
   cat <<'EOF'
 Usage:
-  restore.sh [--latest] [--skip-credentials]
-  restore.sh SNAPSHOT_DIRECTORY [--skip-credentials]
+  restore.sh [--latest | SNAPSHOT_DIRECTORY] [--skip-credentials] [--skip-codex]
 
 Without a snapshot directory, restore from published/latest.tar.gz.
+--skip-credentials skips SSH and GnuPG. --skip-codex skips Codex settings.
+Existing Codex directories and command rules require manual review.
 Run as root in an interactive terminal.
 EOF
 }
 
 SKIP_CREDENTIALS=0
+SKIP_CODEX=0
 SNAPSHOT_ARG=""
 LATEST_REQUESTED=0
 
@@ -31,6 +33,9 @@ while (($# > 0)); do
     ;;
   --skip-credentials)
     SKIP_CREDENTIALS=1
+    ;;
+  --skip-codex)
+    SKIP_CODEX=1
     ;;
   -h | --help)
     usage
@@ -119,33 +124,18 @@ restore_from_published() (
   flock -u 8
   exec 8>&-
 
-  [[ -f "$import_dir/snapshot/COMPLETE" ]] ||
-    die "Published snapshot has no COMPLETE marker"
-
-  [[ -s "$import_dir/snapshot/SHA256SUMS" ]] ||
-    die "Published snapshot has no checksum manifest"
-
-  (
-    cd -- "$import_dir/snapshot"
-    sha256sum --check --strict SHA256SUMS
-  ) || die "Extracted snapshot verification failed"
-
-  echo "Configuring pacman downloads before package installation..."
-  configure_pacman_downloads
-
-  # Existing restore preflight requires GnuPG.
-  if ! command -v gpg >/dev/null 2>&1; then
-    require_commands pacman
-    pacman -Syu --needed gnupg
-  fi
-
+  # The same restore path verifies both imported and local snapshots.
   restore_args=("$import_dir/snapshot")
 
   if ((SKIP_CREDENTIALS)); then
     restore_args+=(--skip-credentials)
   fi
 
-  echo "Snapshot prepared. Starting restore..."
+  if ((SKIP_CODEX)); then
+    restore_args+=(--skip-codex)
+  fi
+
+  echo "Publication unpacked. Verifying snapshot..."
 
   cd /tmp
 
@@ -162,7 +152,7 @@ TARGET_HOME=""
 TARGET_GROUP=""
 
 require_commands \
-  realpath sha256sum tar gpg getent \
+  realpath sha256sum tar getent \
   pacman pacman-key runuser passwd useradd
 
 BACKUP_ROOT=$(realpath -- "$SNAPSHOT_ARG")
@@ -186,16 +176,28 @@ done
 
 (
   cd -- "$BACKUP_ROOT"
-  sha256sum --check SHA256SUMS
+  sha256sum --check --strict SHA256SUMS
 ) || die "Snapshot verification failed"
 echo "Configuring pacman downloads before package installation..."
 configure_pacman_downloads
+
+# pacman-key needs GnuPG before the bootstrap packages are installed.
+if ! command -v gpg >/dev/null 2>&1; then
+  pacman -Syu --needed gnupg
+fi
+require_commands gpg
 
 echo "=== Arch Linux WSL Restore Pipeline ==="
 printf 'Snapshot: %s\n' "$BACKUP_ROOT"
 printf 'Target user: %s\n' "$TARGET_USER"
 
-echo "[0/10] Stage system configurations for review..."
+SKIPPED=()
+skip() {
+  SKIPPED+=("$1")
+  printf '  -> Skipped %s (%s).\n' "$1" "$2"
+}
+
+echo "[1/12] Stage system configurations for review..."
 
 mkdir -p -- "$REVIEW_PARENT"
 
@@ -207,19 +209,19 @@ tar -xzf "$BACKUP_ROOT/data/sys_config.tar.gz" \
 printf '  -> Saved configuration files: %s\n' \
   "$SYSTEM_CONFIG_REVIEW_DIR"
 
-warn "Review and merge these files separately; system files were not replaced"
+echo "  -> Review snapshot files manually. Pacman download settings were configured separately."
 
-echo "[1/10] Configure System Locale (UTF-8)..."
+echo "[2/12] Configure system locale (UTF-8)..."
 if grep -q "^#en_US.UTF-8 UTF-8" /etc/locale.gen; then
   sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
   locale-gen
   echo "LANG=en_US.UTF-8" >/etc/locale.conf
   echo "  -> Locale generated and set to en_US.UTF-8."
 else
-  echo "  -> Locale already configured."
+  echo "  -> No commented en_US.UTF-8 entry found. Leaving locale unchanged."
 fi
 
-echo "[2/10] Initialize keyring and basic pkgs..."
+echo "[3/12] Initialize keyring and install bootstrap packages..."
 if [ ! -d "/etc/pacman.d/gnupg" ]; then
   pacman-key --init
   pacman-key --populate archlinux
@@ -231,7 +233,7 @@ pacman -Sy --noconfirm archlinux-keyring
 pacman -Su --noconfirm
 pacman -S --needed --noconfirm "${BOOTSTRAP_PACKAGES[@]}"
 
-echo "[3/10] Configure target user and interactive sudo..."
+echo "[4/12] Configure target user and interactive sudo..."
 
 require_commands sudo visudo install id cut
 
@@ -291,14 +293,12 @@ as_target sudo -v ||
 printf '\nWSL default-user setting, if needed:\n'
 printf '[user]\ndefault=%s\n' "$TARGET_USER"
 
-echo "[4/10] Keep snapshot at its original location..."
-
-echo "[5/10] Restore sensitive credentials..."
+echo "[5/12] Restore SSH and GnuPG credentials..."
 
 SECURE_ARCHIVE="$BACKUP_ROOT/data/secure_data.tar.gz.gpg"
 
 if ((SKIP_CREDENTIALS)); then
-  warn "Credential restoration explicitly skipped"
+  skip credentials --skip-credentials
 elif [[ -f "$SECURE_ARCHIVE" ]]; then
   # Refuse to overwrite existing credentials.
   for name in .ssh .gnupg; do
@@ -345,10 +345,49 @@ elif [[ -f "$SECURE_ARCHIVE" ]]; then
 
   echo "  -> Credentials restored."
 else
-  echo "  -> No credential archive. Skipping."
+  skip credentials "no archive"
 fi
 
-echo "[6/10] Install pkgs from pacman..."
+echo "[6/12] Restore Codex configuration..."
+CODEX_ARCHIVE="$BACKUP_ROOT/data/codex_config.tar.gz.gpg"
+
+if ((SKIP_CODEX)); then
+  skip Codex --skip-codex
+elif [[ ! -f "$CODEX_ARCHIVE" ]]; then
+  skip Codex "no archive"
+else
+  (
+    # Finish decryption before extracting as the target user.
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    gpg --pinentry-mode loopback --decrypt \
+      --output "$tmp/codex.tar.gz" "$CODEX_ARCHIVE"
+
+    review=$(as_target mktemp -d "$TARGET_HOME/.codex-review.XXXXXXXX")
+    as_target tar -xzf - -C "$review" --no-same-owner --no-same-permissions \
+      <"$tmp/codex.tar.gz"
+
+    # Never replace an existing Codex home or activate saved approvals.
+    dest="$TARGET_HOME/.codex"
+    if [[ ! -e "$dest" && ! -L "$dest" ]]; then
+      as_target mkdir -m 700 -- "$dest"
+      for item in AGENTS.md config.toml skills; do
+        if [[ -e "$review/$item" && ! -L "$review/$item" ]]; then
+          as_target mv -- "$review/$item" "$dest/"
+          printf '  -> Restored %s\n' "$dest/$item"
+        fi
+      done
+    else
+      echo "  -> Existing Codex directory left unchanged."
+    fi
+
+    if ! as_target rmdir -- "$review" 2>/dev/null; then
+      printf '  -> Review remaining Codex files manually in %s\n' "$review"
+    fi
+  )
+fi
+
+echo "[7/12] Install official packages..."
 PKG_LIST_DIR="$BACKUP_ROOT/pkg-lists"
 if [ -f "$PKG_LIST_DIR/pkglist-pacman.txt" ]; then
   pacman -S --needed --noconfirm - <"$PKG_LIST_DIR/pkglist-pacman.txt"
@@ -356,7 +395,7 @@ else
   die "pkglist-pacman.txt not found"
 fi
 
-echo "[7/10] Deploy AUR helper..."
+echo "[8/12] Deploy AUR helper..."
 
 as_target bash -s -- "$TARGET_HOME" "$AUR_HELPER_REPO" <<'BASH'
 set -Eeuo pipefail
@@ -379,9 +418,7 @@ cd -- "$build_dir/yay-bin"
 makepkg -si --noconfirm
 BASH
 
-echo "[8/10] Install foreign packages..."
-
-PKG_LIST_DIR="$BACKUP_ROOT/pkg-lists"
+echo "[9/12] Install foreign packages..."
 AUR_PACKAGES=()
 
 while IFS= read -r pkg || [[ -n "$pkg" ]]; do
@@ -413,12 +450,12 @@ else
   echo "  -> No foreign packages to install."
 fi
 
-echo "[9/10] Prepare repositories and deploy dotfiles..."
+echo "[10/12] Prepare repositories and deploy dotfiles..."
 
 ensure_repository() {
   local url=$1
   local destination=$2
-  local actual_url
+  local actual_url changes
 
   if [[ ! -e "$destination" ]]; then
     as_target git clone -- "$url" "$destination"
@@ -434,7 +471,8 @@ ensure_repository() {
   [[ "$actual_url" == "$url" ]] ||
     die "Unexpected origin in $destination: $actual_url"
 
-  if [[ -n "$(as_target git -C "$destination" status --porcelain)" ]]; then
+  changes=$(as_target git -C "$destination" status --porcelain)
+  if [[ -n "$changes" ]]; then
     die "Repository contains local changes: $destination"
   fi
 
@@ -452,34 +490,32 @@ if [[ -f "$DOTFILES_COMMIT_FILE" ]]; then
   [[ "$DOTFILES_COMMIT" =~ ^[0-9a-f]{40}$ ]] ||
     die "Invalid dotfiles commit"
 
-  as_target git -C "$TARGET_HOME/dot_files" \
-    fetch origin "$DOTFILES_COMMIT"
-
-  as_target git -C "$TARGET_HOME/dot_files" \
-    checkout --detach "$DOTFILES_COMMIT"
+  DOT_GIT=(as_target git -C "$TARGET_HOME/dot_files")
+  current=$("${DOT_GIT[@]}" rev-parse HEAD)
+  if [[ "$current" != "$DOTFILES_COMMIT" ]]; then
+    "${DOT_GIT[@]}" cat-file -e "$DOTFILES_COMMIT^{commit}" 2>/dev/null ||
+      "${DOT_GIT[@]}" fetch origin "$DOTFILES_COMMIT"
+    "${DOT_GIT[@]}" checkout --detach "$DOTFILES_COMMIT"
+  fi
+  if ! "${DOT_GIT[@]}" symbolic-ref --quiet HEAD >/dev/null; then
+    warn "Restored a detached snapshot. Switch to a tracking branch before running sync.sh."
+  fi
 else
   warn "Legacy snapshot: dotfiles version is not pinned"
 fi
 
-as_target stow \
-  --dir="$TARGET_HOME/dot_files" \
-  --target="$TARGET_HOME" \
-  --simulate \
-  --restow "${STOW_PACKAGES[@]}"
+STOW=(as_target stow --dir="$TARGET_HOME/dot_files" --target="$TARGET_HOME")
+check_stow "${STOW[@]}"
+echo "  -> Applying Linux dotfiles..."
+"${STOW[@]}" --restow "${STOW_PACKAGES[@]}"
+echo "  -> Linux dotfiles applied."
 
-as_target stow \
-  --dir="$TARGET_HOME/dot_files" \
-  --target="$TARGET_HOME" \
-  --restow "${STOW_PACKAGES[@]}"
-
-echo "[-] Restore Windows WezTerm configuration..."
+echo "[11/12] Restore Windows WezTerm and Nushell configurations..."
 
 WEZTERM_ARCHIVE="$BACKUP_ROOT/data/wezterm.tar.gz"
-WIN_HOME=""
+WIN_HOME=$(resolve_windows_home)
 
 if [[ -f "$WEZTERM_ARCHIVE" ]]; then
-  WIN_HOME=$(resolve_windows_home)
-
   if [[ -n "$WIN_HOME" ]]; then
     # Run from an accessible directory, and pass paths as arguments.
     (
@@ -548,19 +584,15 @@ fi
 BASH
     )
   else
-    warn "Windows profile unavailable; WezTerm restoration skipped"
+    skip WezTerm "Windows profile unavailable"
   fi
 else
-  warn "Snapshot contains no WezTerm archive"
+  skip WezTerm "no archive"
 fi
-
-echo "Restoring Windows Nushell configuration..."
 
 NUSHELL_ARCHIVE="$BACKUP_ROOT/data/windows-nushell.tar.gz"
 
 if [[ -f "$NUSHELL_ARCHIVE" ]]; then
-  WIN_HOME=$(resolve_windows_home)
-
   if [[ -n "$WIN_HOME" ]]; then
     (
       transfer_dir=$(mktemp -d "$TARGET_HOME/.nushell-transfer.XXXXXXXX")
@@ -621,13 +653,13 @@ printf 'Previous configuration retained at: %s\n' "$previous"
 BASH
     )
   else
-    warn "Windows profile unavailable; Nushell restoration skipped"
+    skip "Windows Nushell" "Windows profile unavailable"
   fi
 else
-  warn "Snapshot contains no Windows Nushell archive; skipping"
+  skip "Windows Nushell" "no archive"
 fi
 
-echo "[10/10] Restore default shell configuration..."
+echo "[12/12] Restore default shell..."
 SHELL_FILE="$BACKUP_ROOT/data/default_shell.txt"
 
 if [ -f "$SHELL_FILE" ]; then
@@ -640,8 +672,12 @@ if [ -f "$SHELL_FILE" ]; then
     chsh -s "$TARGET_SHELL" "$TARGET_USER"
     echo "  -> Default shell successfully changed to $TARGET_SHELL."
   else
-    echo "  -> Warning: Executable target shell not found or invalid."
+    skip "default shell" "invalid or unavailable executable"
   fi
 fi
 
-echo "=== Restore Accomplished ==="
+echo "=== Restore finished ==="
+if ((${#SKIPPED[@]})); then
+  echo "Skipped:"
+  printf '  - %s\n' "${SKIPPED[@]}"
+fi

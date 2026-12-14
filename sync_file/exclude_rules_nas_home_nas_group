@@ -8,6 +8,11 @@
 
 [#]recycle/
 
+# Keep backup archives on NAS Home. Exclusions also protect old copies from --delete.
+/scripts/backup_archlinux/snapshots/
+/scripts/backup_archlinux/published/
+/scripts/backup_archlinux/data/
+
 Code_Program/Web_Crawler/
 Code_Program/Leetcode/
 Code_Program/ustc-creds/

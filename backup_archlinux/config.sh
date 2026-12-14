@@ -59,3 +59,12 @@ BOOTSTRAP_PACKAGES=(
 STOW_PACKAGES=(
   aria2 git nushell nvim rclone ssh topiary
 )
+
+CODEX_CONFIG_DIR="${CODEX_HOME:-$HOME/.codex}"
+
+CODEX_CONFIG_ITEMS=(
+  AGENTS.md
+  config.toml
+  rules
+  skills
+)

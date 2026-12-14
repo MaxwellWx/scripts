@@ -7,24 +7,26 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/common.sh"
 source "$SCRIPT_DIR/config.sh"
 
-[[ "$EUID" -ne 0 ]] ||
-  die "Run config synchronization as the normal target user"
-
-APPLY=1
+MODE=APPLY
 
 case "${1:-}" in
-"")
+"") ;;
+--dry-run | --simulate | -n)
+  MODE=PREVIEW
   ;;
---simulate | -n)
-  APPLY=0
+-h | --help)
+  echo "Usage: $0 [--dry-run|--simulate|-n]"
+  echo "Preview fetches Git updates and lists Windows changes without deploying files."
+  echo "Stow conflicts are checked only when applying changes."
+  exit 0
   ;;
 *)
-  die "Usage: $0 [--simulate|-n]"
+  die "Usage: $0 [--dry-run|--simulate|-n]"
   ;;
 esac
 
-[[ $# -le 1 ]] ||
-  die "Too many arguments"
+[[ $# -le 1 ]] || die "Too many arguments"
+[[ "$EUID" -ne 0 ]] || die "Run config synchronization as the normal target user"
 
 require_commands git stow mktemp tar rsync
 
@@ -36,7 +38,8 @@ REPO_ROOT=$(git -C "$DOTFILES_DIR" rev-parse --show-toplevel)
 [[ "$REPO_ROOT" == "$(cd -- "$DOTFILES_DIR" && pwd -P)" ]] ||
   die "DOTFILES_DIR must be the repository root"
 
-[[ -z "$(git -C "$DOTFILES_DIR" status --porcelain)" ]] ||
+changes=$(git -C "$DOTFILES_DIR" status --porcelain)
+[[ -z "$changes" ]] ||
   die "dot_files has local changes; commit or preserve them first"
 
 BRANCH=$(git -C "$DOTFILES_DIR" symbolic-ref --quiet --short HEAD) ||
@@ -52,6 +55,7 @@ REMOTE=$(git -C "$DOTFILES_DIR" config \
 [[ -n "$REMOTE" && "$REMOTE" != "." ]] ||
   die "Expected a remote tracking branch"
 
+printf '[%s] Fetching updates from %s...\n' "$MODE" "$REMOTE"
 git -C "$DOTFILES_DIR" fetch "$REMOTE"
 
 OLD_COMMIT=$(git -C "$DOTFILES_DIR" rev-parse HEAD)
@@ -59,7 +63,7 @@ NEW_COMMIT=$(git -C "$DOTFILES_DIR" rev-parse "$UPSTREAM")
 
 git -C "$DOTFILES_DIR" merge-base \
   --is-ancestor "$OLD_COMMIT" "$NEW_COMMIT" ||
-  die "Local branch has commits outside upstream; merge them manually"
+  die "Local commits are missing from upstream. Push or reconcile them before syncing."
 
 printf 'Current: %s\nTarget:  %s\n' "$OLD_COMMIT" "$NEW_COMMIT"
 
@@ -69,7 +73,7 @@ git -C "$DOTFILES_DIR" diff \
 sync_windows_configs() (
   set -Eeuo pipefail
 
-  local simulate=$1
+  local processed=0
   local win_home staging name repo_path destination
   local -a options
 
@@ -120,7 +124,7 @@ sync_windows_configs() (
       options+=(--delete --exclude=.git)
     fi
 
-    if ((simulate)); then
+    if [[ "$MODE" == PREVIEW ]]; then
       options+=(--dry-run)
     else
       # Preserve files that will be overwritten or deleted.
@@ -130,15 +134,17 @@ sync_windows_configs() (
       )
     fi
 
-    printf '\nDeploying Windows %s: %s\n' "$name" "$destination"
+    printf '\n[%s] Windows %s: %s\n' "$MODE" "$name" "$destination"
 
     rsync "${options[@]}" \
       -- "$staging/$repo_path/" "$destination/"
+    ((++processed))
   done
+  printf '[%s] Windows configurations processed: %d/2\n' "$MODE" "$processed"
 )
 
-if ((APPLY == 0)); then
-  sync_windows_configs 1
+if [[ "$MODE" == PREVIEW ]]; then
+  sync_windows_configs
 
   printf '\nPreview completed. No configuration files were deployed.\n'
   printf 'Stow conflict checks will run during actual deployment.\n'
@@ -179,18 +185,14 @@ if ((${#EXISTING_PATHS[@]} > 0)); then
     -C "$HOME" -- "${EXISTING_PATHS[@]}"
 fi
 
-printf 'Backup: %s\n' "$BACKUP_DIR"
+printf '[APPLY] Previous configuration saved in %s\n' "$BACKUP_DIR"
 
 # Fast-forward to the exact commit shown above.
 git -C "$DOTFILES_DIR" merge --ff-only "$NEW_COMMIT"
 
-if ! stow \
-  --dir="$DOTFILES_DIR" \
-  --target="$HOME" \
-  --simulate \
-  --restow "${STOW_PACKAGES[@]}"; then
-
-  printf 'Stow conflicts detected. Returning tracked files to the previous commit.\n' >&2
+STOW=(stow --dir="$DOTFILES_DIR" --target="$HOME")
+if ! check_stow "${STOW[@]}"; then
+  printf 'Stow check failed. Returning tracked files to the previous commit.\n' >&2
 
   git -C "$DOTFILES_DIR" reset --keep "$OLD_COMMIT" ||
     warn "Automatic rollback failed; inspect the repository before continuing"
@@ -198,11 +200,8 @@ if ! stow \
   die "Configuration deployment stopped"
 fi
 
-stow \
-  --dir="$DOTFILES_DIR" \
-  --target="$HOME" \
-  --restow "${STOW_PACKAGES[@]}"
+echo "[APPLY] Applying Linux dotfiles..."
+"${STOW[@]}" --restow "${STOW_PACKAGES[@]}"
+echo "[APPLY] Linux dotfiles applied."
 
-sync_windows_configs 0
-
-printf 'Configuration synchronization completed.\n'
+sync_windows_configs
