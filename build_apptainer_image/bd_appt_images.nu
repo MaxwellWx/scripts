@@ -1,5 +1,7 @@
 #!/usr/bin/env nu
 
+use ../lib/status.nu
+
 def main [
   program: string
   --mpi: string = ""
@@ -20,8 +22,12 @@ def main [
       smilei_spin => "Smilei_Spin"
       fatido => "FaTiDo"
       warpx => "WarpX"
-      _ => { error make {msg: $"Unknown program: ($program)"} }
+      _ => {
+        status ERROR $"Unknown program: ($program)"
+        exit 1
+      }
     }
+    status INFO $"Archiving ($source)..."
     ^tar -czf $"($program).tar.gz" $"./($source)/" o+e>| tee { save --raw --append $log_file }
   }
 
@@ -33,9 +39,14 @@ def main [
     [--build-arg $build_arg]
   }
 
-  ^apptainer build --fakeroot ...$build_args $pending $"($image).def" o+e>| tee { save --raw --append $log_file }
-
-  ^apptainer inspect $pending o+e>| tee { save --raw --append $log_file }
-
-  mv -f $pending $image
+  status INFO $"Building ($image). Log: ($log_file)"
+  try {
+    ^apptainer build --fakeroot ...$build_args $pending $"($image).def" o+e>| tee { save --raw --append $log_file }
+    ^apptainer inspect $pending o+e>| tee { save --raw --append $log_file }
+    mv -f $pending $image
+  } catch {|err|
+    status ERROR $"Could not build or install ($image). See ($log_file)."
+    exit ($err.exit_code? | default 1)
+  }
+  status OK $"Image ready: ($image)"
 }

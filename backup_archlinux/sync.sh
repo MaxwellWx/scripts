@@ -55,7 +55,7 @@ REMOTE=$(git -C "$DOTFILES_DIR" config \
 [[ -n "$REMOTE" && "$REMOTE" != "." ]] ||
   die "Expected a remote tracking branch"
 
-printf '[%s] Fetching updates from %s...\n' "$MODE" "$REMOTE"
+status "$MODE" "Fetching updates from $REMOTE..."
 git -C "$DOTFILES_DIR" fetch "$REMOTE"
 
 OLD_COMMIT=$(git -C "$DOTFILES_DIR" rev-parse HEAD)
@@ -134,19 +134,19 @@ sync_windows_configs() (
       )
     fi
 
-    printf '\n[%s] Windows %s: %s\n' "$MODE" "$name" "$destination"
+    status "$MODE" "Windows $name: $destination"
 
     rsync "${options[@]}" \
       -- "$staging/$repo_path/" "$destination/"
     ((++processed))
   done
-  printf '[%s] Windows configurations processed: %d/2\n' "$MODE" "$processed"
+  status "$MODE" "Windows configurations processed: $processed/2"
 )
 
 if [[ "$MODE" == PREVIEW ]]; then
   sync_windows_configs
 
-  printf '\nPreview completed. No configuration files were deployed.\n'
+  status PREVIEW "Preview completed. No configuration files were deployed."
   printf 'Stow conflict checks will run during actual deployment.\n'
   exit 0
 fi
@@ -185,14 +185,14 @@ if ((${#EXISTING_PATHS[@]} > 0)); then
     -C "$HOME" -- "${EXISTING_PATHS[@]}"
 fi
 
-printf '[APPLY] Previous configuration saved in %s\n' "$BACKUP_DIR"
+status APPLY "Previous configuration saved in $BACKUP_DIR"
 
 # Fast-forward to the exact commit shown above.
 git -C "$DOTFILES_DIR" merge --ff-only "$NEW_COMMIT"
 
 STOW=(stow --dir="$DOTFILES_DIR" --target="$HOME")
 if ! check_stow "${STOW[@]}"; then
-  printf 'Stow check failed. Returning tracked files to the previous commit.\n' >&2
+  status ERROR "Stow check failed. Returning tracked files to the previous commit." >&2
 
   git -C "$DOTFILES_DIR" reset --keep "$OLD_COMMIT" ||
     warn "Automatic rollback failed; inspect the repository before continuing"
@@ -200,8 +200,8 @@ if ! check_stow "${STOW[@]}"; then
   die "Configuration deployment stopped"
 fi
 
-echo "[APPLY] Applying Linux dotfiles..."
+status APPLY "Applying Linux dotfiles..."
 "${STOW[@]}" --restow "${STOW_PACKAGES[@]}"
-echo "[APPLY] Linux dotfiles applied."
+status OK "Linux dotfiles applied."
 
 sync_windows_configs

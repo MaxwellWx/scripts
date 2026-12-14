@@ -1,9 +1,21 @@
 #!/usr/bin/env nu
 
+use ../lib/status.nu
+
+def remove-item [path: string] {
+  try {
+    rm $path
+    0
+  } catch {|err|
+    status ERROR $"Failed to remove ($path). ($err.msg)"
+    1
+  }
+}
+
 def main [] {
   let current_script = $env.CURRENT_FILE | default "clean.nu"
 
-  print "Scanning directory for files to delete..."
+  status INFO "Scanning directory for files to delete..."
 
   # 1. Identify files to delete
   # ---------------------------------------------------------
@@ -29,32 +41,29 @@ def main [] {
   )
 
   if ($files_to_delete | is-empty) {
-    print "No files found to delete."
+    status SKIP "No files found to delete."
     return
   }
 
   # 2. User Confirmation
   # ---------------------------------------------------------
-  print $"Found ($files_to_delete | length) files to delete:"
+  status WARN $"Found ($files_to_delete | length) files to delete:"
   print ($files_to_delete | get name)
   print ""
 
   let answer = (input "Delete these files and remove empty directories? [y/N] ")
 
   if ($answer | str lowercase) != "y" {
-    print "Operation cancelled by user."
+    status SKIP "Operation cancelled by user."
     return
   }
 
   # 3. Delete Files
   # ---------------------------------------------------------
-  print "Deleting files..."
+  mut failures = 0
+  status INFO "Deleting files..."
   for file in $files_to_delete {
-    try {
-      rm $file.name
-    } catch {
-      print $"Failed to delete: ($file.name)"
-    }
+    $failures += (remove-item $file.name)
   }
 
   # 4. Remove Empty Directories (Recursive)
@@ -67,18 +76,18 @@ def main [] {
     | sort-by -r {|row| $row.name | str length }
   )
 
-  print "Cleaning empty directories..."
+  status INFO "Cleaning empty directories..."
   for dir in $dirs {
     let is_empty = (ls -a $dir.name | is-empty)
     if $is_empty {
-      print $"Removing empty directory: ($dir.name)"
-      try {
-        rm $dir.name
-      } catch {
-        print $"Failed to remove directory: ($dir.name)"
-      }
+      status INFO $"Removing empty directory: ($dir.name)"
+      $failures += (remove-item $dir.name)
     }
   }
 
-  print "Cleanup complete."
+  if $failures > 0 {
+    status ERROR $"Failed removals: ($failures)."
+    exit 1
+  }
+  status OK "Cleanup complete."
 }

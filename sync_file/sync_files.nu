@@ -1,5 +1,7 @@
 #!/usr/bin/env nu
 
+use ../lib/status.nu
+
 # src & dest path config
 let terminal_path_win = "/mnt/d"
 let terminal_path_linux = $env.HOME
@@ -22,18 +24,21 @@ def main [
 ] {
   let preview = ($dry_run or $simulate)
   let mode = if $preview { "PREVIEW" } else { "APPLY" }
+  let finished = if $preview { "PREVIEW" } else { "OK" }
   let preview_args = if $preview { ["--dry-run"] } else { [] }
 
-  def log [message: string] {
+  def log [level: string message: string] {
     let timestamp = (date now | format date '%Y-%m-%d %H:%M:%S')
-    let entry = $"($timestamp) [($mode)] ($message)"
-    print $entry
-    if not $preview { $"($entry)\n" | save --append $log_file }
+    let prefix = if $level == $mode { $"($timestamp) " } else { $"($timestamp) [($mode)] " }
+    status $level $message --prefix $prefix
+    if not $preview {
+      $"($prefix)[($level)] ($message)\n" | save --append $log_file
+    }
   }
 
   def check-dir [path: string] {
     if ($path | path type) != "dir" {
-      log $"ERROR: Expected a directory: ($path)"
+      log ERROR $"Expected a directory: ($path)"
       exit 1
     }
   }
@@ -45,7 +50,7 @@ def main [
     )
 
     if $result.exit_code != 0 {
-      log $"ERROR: Mount unavailable: ($mount_path)"
+      log ERROR $"Mount unavailable: ($mount_path)"
       exit 1
     }
   }
@@ -57,21 +62,21 @@ def main [
       $args
     }
 
-    log $"Starting: ($description)"
+    log $mode $"Starting: ($description)"
     try {
       run-external $program ...$preview_args ...$command_args
-      log $"Finished: ($description)"
+      log $finished $"Finished: ($description)"
       true
     } catch {|err|
       let code = ($err.exit_code? | default "unknown")
-      log $"ERROR: ($description) failed [exit ($code)]: ($err.msg)"
+      log ERROR $"($description) failed [exit ($code)]: ($err.msg)"
       false
     }
   }
 
   def check-results [results: list<bool> expected: int] {
     if ($results | length) != $expected {
-      log "ERROR: Missing results from parallel sync tasks."
+      log ERROR "Missing results from parallel sync tasks."
       exit 1
     }
     if not ($results | all {|ok| $ok }) { exit 1 }
@@ -92,13 +97,13 @@ def main [
   }
 
   if not $preview { mkdir ($log_file | path dirname) }
-  log "=== Starting file synchronization ==="
-  if $preview { log "Each stage previews its current source. Earlier changes are not staged." }
+  log $mode "=== Starting file synchronization ==="
+  if $preview { log $mode "Each stage previews its current source. Earlier changes are not staged." }
 
   # Check prerequisites before contacting any cluster.
   for cmd in [findmnt rsync ssh rclone] {
     if (which $cmd | is-empty) {
-      log $"ERROR: Required command not found: ($cmd)"
+      log ERROR $"Required command not found: ($cmd)"
       exit 1
     }
   }
@@ -107,7 +112,7 @@ def main [
     if ($rule | path type) != "file" or not (
       open --raw $rule | lines | any {|line| $line =~ '^\s*[^#;\s]' }
     ) {
-      log $"ERROR: Missing or empty exclusion rules: ($rule)"
+      log ERROR $"Missing or empty exclusion rules: ($rule)"
       exit 1
     }
   }
@@ -162,7 +167,7 @@ def main [
   if not $preview and not (
     ls -s $NAS_home_path | any {|row| $row.name not-in ["#recycle" "Simulation_Data"] }
   ) {
-    log "ERROR: NAS Home has no visible content outside recycle and simulation data. Refusing --delete."
+    log ERROR "NAS Home has no visible content outside recycle and simulation data. Refusing --delete."
     exit 1
   }
 
@@ -196,8 +201,8 @@ def main [
   check-results $results ($downstream | length)
 
   if $preview {
-    log "=== Preview complete. No files copied or deleted. ==="
+    log $mode "=== Preview complete. No files copied or deleted. ==="
   } else {
-    log "=== All sync operations completed successfully ==="
+    log OK "=== All sync operations completed successfully ==="
   }
 }

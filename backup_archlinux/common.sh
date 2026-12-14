@@ -2,13 +2,32 @@
 # Helpers shared by the backup, publication, restore and sync scripts.
 # Shell options, traps, and workflow execution belong to the entry scripts.
 
+# Color just the label, using the actual output descriptor after redirection.
+status() {
+  local label=$1 color
+  shift
+  if [[ -t 1 && -z "${NO_COLOR:-}" && ${TERM:-dumb} != dumb ]]; then
+    case "$label" in
+    OK) color=32 ;;
+    WARN) color=33 ;;
+    ERROR) color='1;31' ;;
+    SKIP) color=2 ;;
+    PREVIEW) color=34 ;;
+    *) color=36 ;;
+    esac
+    printf '\033[%sm[%s]\033[0m %s\n' "$color" "$label" "$*"
+  else
+    printf '[%s] %s\n' "$label" "$*"
+  fi
+}
+
 die() {
-  printf 'Error: %s\n' "$*" >&2
+  status ERROR "$@" >&2
   exit 1
 }
 
 warn() {
-  printf 'Warning: %s\n' "$*" >&2
+  status WARN "$@" >&2
 }
 
 require_commands() {
@@ -34,7 +53,7 @@ as_target() {
 
 # Hide only Stow's routine preview notice. pipefail preserves conflict failures.
 check_stow() {
-  echo "Checking Stow conflicts..." >&2
+  status INFO "Checking Stow conflicts..." >&2
   "$@" --simulate --restow "${STOW_PACKAGES[@]}" 2>&1 |
     sed '/^WARNING: in simulation mode so not modifying filesystem\.$/d' >&2
 }
@@ -89,7 +108,7 @@ publish_snapshot() (
   work_dir=$(mktemp -d "$PUBLISHED_DIR/.publish.XXXXXXXX")
   trap 'rm -rf -- "$work_dir"' EXIT
 
-  echo "Preparing publication without outer encryption..."
+  status INFO "Preparing publication without outer encryption..."
 
   tar -czf "$work_dir/latest.tar.gz" \
     -C "$snapshot" .
@@ -111,8 +130,8 @@ publish_snapshot() (
     "$work_dir/SHA256SUMS" \
     "$PUBLISHED_DIR/SHA256SUMS"
 
-  printf 'Publication prepared locally: %s\n' "$PUBLISHED_DIR/latest.tar.gz"
-  echo "Git commit and push are still required to publish remotely."
+  status OK "Publication prepared locally: $PUBLISHED_DIR/latest.tar.gz"
+  status INFO "Git commit and push are still required to publish remotely."
 )
 
 configure_pacman_downloads() (

@@ -10,9 +10,12 @@ SUMATRA_WIN='C:\Program Files\SumatraPDF\SumatraPDF.exe'
 
 SUMATRA="$(wslpath -u "$SUMATRA_WIN")"
 
-if [[ ! -x "$SUMATRA" ]]; then
-    echo "SumatraPDF not found:"
-    echo "$SUMATRA"
+if [[ ! -f "$SUMATRA" || ! -x "$SUMATRA" ]]; then
+    label='[ERROR]'
+    if [[ -t 2 && -z "${NO_COLOR:-}" && ${TERM:-dumb} != dumb ]]; then
+        label=$'\033[1;31m[ERROR]\033[0m'
+    fi
+    printf '%s SumatraPDF not found or not executable: %s\n' "$label" "$SUMATRA" >&2
     exit 1
 fi
 

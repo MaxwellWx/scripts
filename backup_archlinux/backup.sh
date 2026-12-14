@@ -8,7 +8,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/common.sh"
 source "$SCRIPT_DIR/config.sh"
 
-trap 'printf "Error: failed at line %s\n" "$LINENO" >&2' ERR
+trap 'status ERROR "Failed at line $LINENO" >&2' ERR
 
 AUTO_PUBLISH=1
 
@@ -63,10 +63,10 @@ mkdir -p -- "$PKG_LIST_DIR" "$DATA_DIR"
 
 echo "=== Arch Linux WSL Backup Pipeline ==="
 
-echo "[1/8] List explicitly installed official packages..."
+status 1/8 "List explicitly installed official packages..."
 pacman -Qqen >"$PKG_LIST_DIR/pkglist-pacman.txt"
 
-echo "[2/8] List explicitly installed foreign packages..."
+status 2/8 "List explicitly installed foreign packages..."
 
 # Query all explicit packages first, so an empty foreign set is valid
 # without suppressing failures from the package database query.
@@ -88,7 +88,7 @@ while IFS= read -r pkg; do
 done <"$WORK_DIR/explicit-packages.txt"
 rm -- "$WORK_DIR/explicit-packages.txt"
 
-echo "[3/8] Archive sensitive credentials (.ssh, .gnupg)..."
+status 3/8 "Archive sensitive credentials (.ssh, .gnupg)..."
 SENSITIVE_DIRS=()
 [ -d "$HOME/.ssh" ] && SENSITIVE_DIRS+=(".ssh")
 [ -d "$HOME/.gnupg" ] && SENSITIVE_DIRS+=(".gnupg")
@@ -105,12 +105,12 @@ if ((${#SENSITIVE_DIRS[@]} > 0)); then
       --cipher-algo AES256 \
       --output "$DATA_DIR/secure_data.tar.gz.gpg"
 
-  echo "  -> Credentials encrypted."
+  status OK "Credentials encrypted."
 else
-  echo "  -> No credentials found to archive."
+  status SKIP "No credentials found to archive."
 fi
 
-echo "[4/8] Archive Codex configuration..."
+status 4/8 "Archive Codex configuration..."
 
 CODEX_ITEMS=()
 
@@ -133,12 +133,12 @@ if ((${#CODEX_ITEMS[@]} > 0)); then
       --cipher-algo AES256 \
       --output "$DATA_DIR/codex_config.tar.gz.gpg"
 
-  echo "  -> Codex configuration encrypted and archived."
+  status OK "Codex configuration encrypted and archived."
 else
-  echo "  -> No Codex configuration found. Skipping."
+  status SKIP "No Codex configuration found."
 fi
 
-echo "[5/8] Archive system configuration files..."
+status 5/8 "Archive system configuration files..."
 
 ARCHIVE_SYSTEM_CONFIGS=("${SYSTEM_CONFIGS[@]}")
 
@@ -154,7 +154,7 @@ for file in "${OPTIONAL_SYSTEM_CONFIGS[@]}"; do
 
     ARCHIVE_SYSTEM_CONFIGS+=("$file")
   else
-    echo "  -> Optional configuration not found: /$file"
+    status SKIP "Optional configuration not found: /$file"
   fi
 done
 
@@ -163,9 +163,9 @@ tar -czf "$DATA_DIR/sys_config.tar.gz" \
 
 tar -tzf "$DATA_DIR/sys_config.tar.gz" >/dev/null
 
-echo "  -> System configuration archived."
+status OK "System configuration archived."
 
-echo "[6/8] Record default shell..."
+status 6/8 "Record default shell..."
 DEFAULT_SHELL=$(getent passwd "$(id -un)" | cut -d: -f7)
 
 [[ "$DEFAULT_SHELL" == /* && -x "$DEFAULT_SHELL" ]] ||
@@ -173,9 +173,9 @@ DEFAULT_SHELL=$(getent passwd "$(id -un)" | cut -d: -f7)
 
 printf '%s\n' "$DEFAULT_SHELL" >"$DATA_DIR/default_shell.txt"
 
-echo "  -> Default shell: $DEFAULT_SHELL"
+status OK "Default shell: $DEFAULT_SHELL"
 
-echo "[7/8] Copy Windows WezTerm and Nushell configs into dot_files and the snapshot..."
+status 7/8 "Copy Windows WezTerm and Nushell configs into dot_files and the snapshot..."
 
 WIN_HOME=$(resolve_windows_home)
 
@@ -203,7 +203,7 @@ if [[ -n "$WIN_HOME" ]]; then
     tar -tzf "$DATA_DIR/wezterm.tar.gz" >/dev/null
 
     printf 'included\n' >"$DATA_DIR/wezterm-status.txt"
-    echo "  -> Windows WezTerm synchronized and archived."
+    status OK "Windows WezTerm synchronized and archived."
   else
     warn "Windows WezTerm configuration missing or incomplete: $WEZTERM_WIN_DIR"
   fi
@@ -246,7 +246,7 @@ if [[ -n "$WIN_HOME" ]]; then
     tar -tzf "$DATA_DIR/windows-nushell.tar.gz" >/dev/null
 
     printf 'included\n' >"$DATA_DIR/windows-nushell-status.txt"
-    echo "  -> Windows Nushell synchronized and archived."
+    status OK "Windows Nushell synchronized and archived."
   else
     warn "Windows Nushell configuration not found: $NUSHELL_WIN_DIR"
   fi
@@ -254,7 +254,7 @@ else
   warn "Windows profile unavailable; Nushell backup skipped"
 fi
 
-echo "[8/8] Check local Git status (no fetch)..."
+status 8/8 "Check local Git status (no fetch)..."
 for dir in "${CHECK_DIRS[@]}"; do
   [[ -e "$dir/.git" ]] || continue
 
@@ -277,7 +277,7 @@ done
 git -C "$DOTFILES_DIR" rev-parse HEAD \
   >"$DATA_DIR/dotfiles-commit.txt"
 
-echo "Finalizing local snapshot..."
+status INFO "Finalizing local snapshot..."
 
 # Publish a complete generation as a separate directory.
 SNAPSHOT_ID="$(date -u +%Y%m%dT%H%M%SZ)-${WORK_DIR##*.pending.}"
@@ -322,7 +322,7 @@ touch "$WORK_DIR/COMPLETE"
 mv -T -- "$WORK_DIR" "$SNAPSHOT_DIR"
 trap - EXIT
 
-echo "=== Local snapshot saved ==="
+status OK "Local snapshot saved."
 printf 'Snapshot: %s\n' "$SNAPSHOT_DIR"
 
 if ((AUTO_PUBLISH)); then
@@ -336,12 +336,12 @@ if ((AUTO_PUBLISH)); then
 
     publish_snapshot "$2"
   ' backlinux-publish "$SCRIPT_DIR" "$SNAPSHOT_DIR"; then
-    warn "Local backup succeeded, but publication failed"
+    status ERROR "Local backup succeeded, but publication failed" >&2
     printf 'Snapshot retained: %s\n' "$SNAPSHOT_DIR" >&2
     printf 'Retry with: bash %q %q\n' \
       "$SCRIPT_DIR/publish.sh" "$SNAPSHOT_DIR" >&2
     exit 2
   fi
 else
-  echo "Publication skipped (--local-only)."
+  status SKIP "Publication skipped (--local-only)."
 fi

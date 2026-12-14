@@ -7,7 +7,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/common.sh"
 source "$SCRIPT_DIR/config.sh"
 
-trap 'printf "Error: failed at line %s\n" "$LINENO" >&2' ERR
+trap 'status ERROR "Failed at line $LINENO" >&2' ERR
 
 usage() {
   cat <<'EOF'
@@ -135,7 +135,7 @@ restore_from_published() (
     restore_args+=(--skip-codex)
   fi
 
-  echo "Publication unpacked. Verifying snapshot..."
+  status INFO "Publication unpacked. Verifying snapshot..."
 
   cd /tmp
 
@@ -178,7 +178,7 @@ done
   cd -- "$BACKUP_ROOT"
   sha256sum --check --strict SHA256SUMS
 ) || die "Snapshot verification failed"
-echo "Configuring pacman downloads before package installation..."
+status INFO "Configuring pacman downloads before package installation..."
 configure_pacman_downloads
 
 # pacman-key needs GnuPG before the bootstrap packages are installed.
@@ -194,10 +194,10 @@ printf 'Target user: %s\n' "$TARGET_USER"
 SKIPPED=()
 skip() {
   SKIPPED+=("$1")
-  printf '  -> Skipped %s (%s).\n' "$1" "$2"
+  status SKIP "$1 ($2)."
 }
 
-echo "[1/12] Stage system configurations for review..."
+status 1/12 "Stage system configurations for review..."
 
 mkdir -p -- "$REVIEW_PARENT"
 
@@ -211,29 +211,29 @@ printf '  -> Saved configuration files: %s\n' \
 
 echo "  -> Review snapshot files manually. Pacman download settings were configured separately."
 
-echo "[2/12] Configure system locale (UTF-8)..."
+status 2/12 "Configure system locale (UTF-8)..."
 if grep -q "^#en_US.UTF-8 UTF-8" /etc/locale.gen; then
   sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
   locale-gen
   echo "LANG=en_US.UTF-8" >/etc/locale.conf
-  echo "  -> Locale generated and set to en_US.UTF-8."
+  status OK "Locale generated and set to en_US.UTF-8."
 else
-  echo "  -> No commented en_US.UTF-8 entry found. Leaving locale unchanged."
+  status SKIP "No commented en_US.UTF-8 entry found. Leaving locale unchanged."
 fi
 
-echo "[3/12] Initialize keyring and install bootstrap packages..."
+status 3/12 "Initialize keyring and install bootstrap packages..."
 if [ ! -d "/etc/pacman.d/gnupg" ]; then
   pacman-key --init
   pacman-key --populate archlinux
-  echo "  -> Pacman keyring initialized."
+  status OK "Pacman keyring initialized."
 else
-  echo "  -> Pacman keyring already exists. Skipping initialization."
+  status SKIP "Pacman keyring already exists."
 fi
 pacman -Sy --noconfirm archlinux-keyring
 pacman -Su --noconfirm
 pacman -S --needed --noconfirm "${BOOTSTRAP_PACKAGES[@]}"
 
-echo "[4/12] Configure target user and interactive sudo..."
+status 4/12 "Configure target user and interactive sudo..."
 
 require_commands sudo visudo install id cut
 
@@ -293,7 +293,7 @@ as_target sudo -v ||
 printf '\nWSL default-user setting, if needed:\n'
 printf '[user]\ndefault=%s\n' "$TARGET_USER"
 
-echo "[5/12] Restore SSH and GnuPG credentials..."
+status 5/12 "Restore SSH and GnuPG credentials..."
 
 SECURE_ARCHIVE="$BACKUP_ROOT/data/secure_data.tar.gz.gpg"
 
@@ -343,12 +343,12 @@ elif [[ -f "$SECURE_ARCHIVE" ]]; then
   rm -rf -- "$restore_tmp"
   trap - EXIT
 
-  echo "  -> Credentials restored."
+  status OK "Credentials restored."
 else
   skip credentials "no archive"
 fi
 
-echo "[6/12] Restore Codex configuration..."
+status 6/12 "Restore Codex configuration..."
 CODEX_ARCHIVE="$BACKUP_ROOT/data/codex_config.tar.gz.gpg"
 
 if ((SKIP_CODEX)); then
@@ -374,20 +374,20 @@ else
       for item in AGENTS.md config.toml skills; do
         if [[ -e "$review/$item" && ! -L "$review/$item" ]]; then
           as_target mv -- "$review/$item" "$dest/"
-          printf '  -> Restored %s\n' "$dest/$item"
+          status OK "Restored $dest/$item"
         fi
       done
     else
-      echo "  -> Existing Codex directory left unchanged."
+      status SKIP "Existing Codex directory left unchanged."
     fi
 
     if ! as_target rmdir -- "$review" 2>/dev/null; then
-      printf '  -> Review remaining Codex files manually in %s\n' "$review"
+      status INFO "Review remaining Codex files manually in $review"
     fi
   )
 fi
 
-echo "[7/12] Install official packages..."
+status 7/12 "Install official packages..."
 PKG_LIST_DIR="$BACKUP_ROOT/pkg-lists"
 if [ -f "$PKG_LIST_DIR/pkglist-pacman.txt" ]; then
   pacman -S --needed --noconfirm - <"$PKG_LIST_DIR/pkglist-pacman.txt"
@@ -395,7 +395,7 @@ else
   die "pkglist-pacman.txt not found"
 fi
 
-echo "[8/12] Deploy AUR helper..."
+status 8/12 "Deploy AUR helper..."
 
 as_target bash -s -- "$TARGET_HOME" "$AUR_HELPER_REPO" <<'BASH'
 set -Eeuo pipefail
@@ -418,7 +418,7 @@ cd -- "$build_dir/yay-bin"
 makepkg -si --noconfirm
 BASH
 
-echo "[9/12] Install foreign packages..."
+status 9/12 "Install foreign packages..."
 AUR_PACKAGES=()
 
 while IFS= read -r pkg || [[ -n "$pkg" ]]; do
@@ -447,10 +447,10 @@ if ((${#AUR_PACKAGES[@]} > 0)); then
   as_target yay \
     -S --needed --noconfirm -- "${AUR_PACKAGES[@]}"
 else
-  echo "  -> No foreign packages to install."
+  status SKIP "No foreign packages to install."
 fi
 
-echo "[10/12] Prepare repositories and deploy dotfiles..."
+status 10/12 "Prepare repositories and deploy dotfiles..."
 
 ensure_repository() {
   local url=$1
@@ -476,7 +476,7 @@ ensure_repository() {
     die "Repository contains local changes: $destination"
   fi
 
-  echo "  -> Keeping existing repository: $destination"
+  status INFO "Keeping existing repository: $destination"
 }
 
 ensure_repository "$DOTFILES_REPO" "$TARGET_HOME/dot_files"
@@ -506,11 +506,11 @@ fi
 
 STOW=(as_target stow --dir="$TARGET_HOME/dot_files" --target="$TARGET_HOME")
 check_stow "${STOW[@]}"
-echo "  -> Applying Linux dotfiles..."
+status APPLY "Applying Linux dotfiles..."
 "${STOW[@]}" --restow "${STOW_PACKAGES[@]}"
-echo "  -> Linux dotfiles applied."
+status OK "Linux dotfiles applied."
 
-echo "[11/12] Restore Windows WezTerm and Nushell configurations..."
+status 11/12 "Restore Windows WezTerm and Nushell configurations..."
 
 WEZTERM_ARCHIVE="$BACKUP_ROOT/data/wezterm.tar.gz"
 WIN_HOME=$(resolve_windows_home)
@@ -659,7 +659,7 @@ else
   skip "Windows Nushell" "no archive"
 fi
 
-echo "[12/12] Restore default shell..."
+status 12/12 "Restore default shell..."
 SHELL_FILE="$BACKUP_ROOT/data/default_shell.txt"
 
 if [ -f "$SHELL_FILE" ]; then
@@ -670,14 +670,15 @@ if [ -f "$SHELL_FILE" ]; then
       echo "$TARGET_SHELL" >>/etc/shells
     fi
     chsh -s "$TARGET_SHELL" "$TARGET_USER"
-    echo "  -> Default shell successfully changed to $TARGET_SHELL."
+    status OK "Default shell successfully changed to $TARGET_SHELL."
   else
     skip "default shell" "invalid or unavailable executable"
   fi
 fi
 
-echo "=== Restore finished ==="
 if ((${#SKIPPED[@]})); then
-  echo "Skipped:"
+  status INFO "Restore finished. Skipped:"
   printf '  - %s\n' "${SKIPPED[@]}"
+else
+  status OK "Restore finished."
 fi
